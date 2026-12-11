@@ -12,6 +12,7 @@
  */
 
 import { supabase } from "./supabase-client";
+import { isTariffHoliday } from "./tariff-holidays";
 
 export type AmbTariffConfig = {
   closedPriceMode: "T3" | "T1T2"; // T3 = tarifa oficial de precio cerrado por app (IMET)
@@ -154,24 +155,6 @@ function inSupplementZone(zones: TariffZone[], code: TariffZone["supplementCode"
   );
 }
 
-/** Festivos locales de Barcelona que arrastran T2 durante todo el día. */
-const HOLIDAYS = new Set([
-  "01-01", // Any Nou
-  "01-06", // Reis
-  "04-18", // Divendres Sant (2026, aproximado por Semana Santa)
-  "04-20", // Dilluns de Pasqua (2026)
-  "05-01", // Dia del Treball
-  "06-24", // Verbana de Sant Joan
-  "08-15", // Assumpció
-  "09-11", // Diada Nacional de Catalunya
-  "09-24", // La Mercè
-  "11-01", // Tots Sants
-  "12-06", // Constitució
-  "12-08", // Immaculada
-  "12-25", // Nadal
-  "12-26", // Sant Esteve
-]);
-
 /** Noches con suplemento especial (20:00-08:00): Sant Joan, Nochebuena y Fin de Año. */
 const SPECIAL_NIGHTS = new Set(["06-23", "12-24", "12-31"]);
 
@@ -185,7 +168,7 @@ export type AmbTariffPeriod = {
   label: string;
 };
 
-export function ambTariffPeriod(date: Date): AmbTariffPeriod {
+export async function ambTariffPeriod(date: Date): Promise<AmbTariffPeriod> {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: TARIFF_TIME_ZONE,
     hour: "2-digit",
@@ -199,10 +182,14 @@ export function ambTariffPeriod(date: Date): AmbTariffPeriod {
   const hour = Number(get("hour") || "0");
   const weekday = get("weekday") || "Mon";
   const monthDay = `${get("month")}-${get("day")}`;
-  const isHoliday = HOLIDAYS.has(monthDay);
+  // Los festivos viven en `taxi_tariff_holidays` (migración 011). El helper
+  // cae a la lista oficial 2026 si la BD no responde.
+  const isHoliday = await isTariffHoliday(date);
   const isSaturday = weekday === "Sat";
+  const isSunday = weekday === "Sun";
   const nightHours = hour >= 20 || hour < 8;
-  const t2 = isSaturday || isHoliday || nightHours;
+  // T2 aplica todo el día en sábado, domingo y festivo; y de noche en laborable.
+  const t2 = isSaturday || isSunday || isHoliday || nightHours;
   const isSpecialNight = SPECIAL_NIGHTS.has(monthDay) && nightHours;
   return {
     hour,
@@ -213,9 +200,11 @@ export function ambTariffPeriod(date: Date): AmbTariffPeriod {
     label: t2
       ? isSaturday
         ? "T2 · sábado (todo el día)"
-        : isHoliday
-          ? "T2 · festivo (todo el día)"
-          : "T2 · laborable de 20:00 a 8:00"
+        : isSunday
+          ? "T2 · domingo (todo el día)"
+          : isHoliday
+            ? "T2 · festivo (todo el día)"
+            : "T2 · laborable de 20:00 a 8:00"
       : "T1 · laborable de 8:00 a 20:00",
   };
 }
@@ -379,7 +368,7 @@ function addressMentionsFira(address: string) {
 
 export async function quoteAmbFare(input: AmbFareInput): Promise<AmbFareResult> {
   const [config, zones] = await Promise.all([getAmbTariffConfig(), getAmbTariffZones()]);
-  const period = ambTariffPeriod(input.requestedAt);
+  const period = await ambTariffPeriod(input.requestedAt);
 
   const hasCoords = [input.pickupLat, input.pickupLng, input.dropoffLat, input.dropoffLng].every(Number.isFinite);
   const straightKm = hasCoords
@@ -531,6 +520,6 @@ export async function quoteAmbFare(input: AmbFareInput): Promise<AmbFareResult> 
 }
 
 /** Etiqueta pública para la UI: describe el tramo tarifario actual. */
-export function ambTariffPublicLabel(date = new Date()) {
-  return ambTariffPeriod(date).label;
+export async function ambTariffPublicLabel(date = new Date()) {
+  return (await ambTariffPeriod(date)).label;
 }
