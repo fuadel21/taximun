@@ -1,4 +1,5 @@
 import { supabase } from "./supabase-client";
+import { BARCELONA_HOLIDAYS_2027_SET } from "./tariff-holidays-barcelona-2027";
 
 /** Fallback si la BD no responde: festivos oficiales Barcelona 2026. */
 const FALLBACK_2026 = new Set([
@@ -41,8 +42,15 @@ async function loadHolidays(year: number, municipality: string): Promise<Set<str
     cache = { year, municipality, days, at: Date.now() };
     return days;
   } catch {
-    // Fallback: solo válido para 2026 (y solo Barcelona)
-    if (year === 2026 && municipality === "barcelona") return FALLBACK_2026;
+    // Fallback si la BD no responde (solo Barcelona):
+    //  · 2026 → lista embebida.
+    //  · 2027 → lista oficial (Ordre EMT/52/2026 + locales de Barcelona).
+    // Cualquier otro año devuelve vacío: toda la semana se cobraría como
+    // laborable, por eso existe el script scripts/seed-holidays-2027.mjs.
+    if (municipality === "barcelona") {
+      if (year === 2026) return FALLBACK_2026;
+      if (year === 2027) return BARCELONA_HOLIDAYS_2027_SET;
+    }
     return new Set();
   }
 }

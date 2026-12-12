@@ -32,6 +32,35 @@ const isConfiguredAdminEmail = (email: string | null | undefined) => {
   return configuredAdminEmails().includes(email.trim().toLowerCase());
 };
 
+/**
+ * Ser admin requiere estarlo en las DOS capas, que antes no coincidían
+ * (MEJORAS-PROPUESTAS.md §3):
+ *  · Backend: email en ADMIN_EMAILS.
+ *  · Base de datos: `app_metadata.role = 'admin'` (lo que evalúa taximun_is_admin()
+ *    en la RLS y en las RPC con security definer).
+ *
+ * Un usuario que solo esté en una de las dos capas entra en un estado roto:
+ * el backend le da 403 en los adminProcedure aunque la RLS le deje leer todo,
+ * o al revés. Aquí se detecta y se deja rastro en los logs.
+ * El alta de un admin sigue siendo manual en ambos sitios (documentado en
+ * docs/ADMIN.md de este repo).
+ */
+const resolveAdminRole = (
+  email: string | null | undefined,
+  appMetadataRole: string | null | undefined,
+) => {
+  const byEmail = isConfiguredAdminEmail(email);
+  const byMetadata = appMetadataRole === "admin";
+  if (byEmail !== byMetadata) {
+    console.warn(
+      `[Auth] Admin incoherente para ${email ?? "(sin email)"}: ` +
+        `ADMIN_EMAILS=${byEmail}, app_metadata.role=${appMetadataRole ?? "(vacío)"}. ` +
+        `Da de alta al usuario en ambos sitios (ver docs/ADMIN.md).`,
+    );
+  }
+  return byEmail || byMetadata;
+};
+
 export type SessionPayload = {
   openId: string;
   appId: string;
@@ -247,7 +276,12 @@ class SDKServer {
 
     const metadata = supabaseUser.user_metadata ?? {};
     const metadataRole = typeof metadata.role === "string" ? metadata.role : null;
-    const safeRole = isConfiguredAdminEmail(supabaseUser.email)
+    // `app_metadata` solo lo puede escribir el servidor (service role), así que
+    // es la fuente fiable: refleja taximun_is_admin() en la BD.
+    const appMetadataRole = typeof (supabaseUser as any).app_metadata?.role === "string"
+      ? (supabaseUser as any).app_metadata.role
+      : null;
+    const safeRole = resolveAdminRole(supabaseUser.email, appMetadataRole)
       ? "admin"
       : metadataRole === "passenger" || metadataRole === "driver"
         ? metadataRole

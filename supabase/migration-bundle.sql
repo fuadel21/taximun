@@ -2296,7 +2296,7 @@ declare
   required_tables text[] := array[
     'taxi_rides','driver_live_status','taxi_ride_offers','taxi_trip_messages',
     'taxi_trip_call_requests','taxi_trip_audio_rooms','taxi_trip_audio_signals',
-    'taxi_trip_audio_quality_metrics','taxi_safety_reports','taxi_notifications',
+    'taxi_trip_audio_quality_events','taxi_safety_reports','taxi_notifications',
     'taxi_ride_ratings','taxi_driver_documents','taxi_activity_logs'
   ];
   required_functions text[] := array[

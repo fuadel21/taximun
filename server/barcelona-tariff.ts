@@ -339,6 +339,24 @@ export type AmbFareResult = {
 };
 
 const round = (value: number) => Number(value.toFixed(2));
+
+/* ───────────────────── Acotado de la ruta declarada por el cliente ─────── */
+
+/** Velocidades plausibles de un taxi urbano para acotar la duración declarada. */
+export const MAX_SPEED_KMH = 80; // el taxi más rápido plausible
+export const MIN_SPEED_KMH = 6; // tráfico denso
+
+/**
+ * Convierte el tramo que genera cada parada intermedia (2,2 km fijos) en un
+ * margen relativo sobre la distancia. Un cliente que declara paradas alarga su
+ * propia ruta como máximo un 40 %; sin ruta real del cliente, el servidor ya
+ * recalcula la distancia de la parada por Haversine.
+ */
+export const MAX_STOPS_DETOUR_FACTOR = 1.4;
+
+/** Redondeo monetario al céntimo (la tarifa oficial trabaja en céntimos). */
+export const roundCents = (value: number) => Math.round(value * 100) / 100;
+
 const haversineKm = (aLat: number, aLng: number, bLat: number, bLng: number) => {
   const earth = 6371;
   const dLat = radians(bLat - aLat);
@@ -386,9 +404,15 @@ export async function quoteAmbFare(input: AmbFareInput): Promise<AmbFareResult> 
     isClientRoute = true;
   }
 
+  // Duración: si el cliente envía la de su ruta real (OSRM), se acota a una
+  // ventana plausible para esa distancia (entre 6 y 80 km/h). Sin techo, en
+  // modo T3 (€/minuto) un cliente podía declarar 600 min y multiplicar x12 el
+  // precio. Ver MEJORAS-PROPUESTAS.md §1.
   let durationMinutes = Math.max(5, Math.round((distanceKm / 22) * 60 + 4));
   if (Number.isFinite(input.routeDurationMinutes) && (input.routeDurationMinutes as number) >= 2) {
-    durationMinutes = Math.round(input.routeDurationMinutes as number);
+    const plausibleMin = (distanceKm / MAX_SPEED_KMH) * 60;
+    const plausibleMax = (distanceKm / MIN_SPEED_KMH) * 60 + 5;
+    durationMinutes = Math.round(Math.min(Math.max(input.routeDurationMinutes as number, plausibleMin), plausibleMax));
   }
 
   // Zonas con suplemento (editor visual en /admin/tariffs): coordenadas cuando
@@ -474,23 +498,22 @@ export async function quoteAmbFare(input: AmbFareInput): Promise<AmbFareResult> 
   const supplementsTotal = round(Math.min(rawSupplementsTotal, config.maxSupplements));
   const supplementsCapped = rawSupplementsTotal > supplementsTotal;
 
-  const round05 = (value: number) => Math.round(value * 20) / 20;
-  let subtotal = round05(flagDrop + distanceFare + timeFare + supplementsTotal + config.serviceFee);
+  let subtotal = roundCents(flagDrop + distanceFare + timeFare + supplementsTotal + config.serviceFee);
   if (input.category === "comfort" && config.comfortMultiplier !== 1) {
-    subtotal = round05(subtotal * config.comfortMultiplier);
+    subtotal = roundCents(subtotal * config.comfortMultiplier);
   }
 
   // Mínimos oficiales: aeropuerto (incluye suplementos) y servicio por app.
   let minimumApplied: number | null = null;
   let minimumLabel: string | null = null;
   if (pickupAtAirport && subtotal < config.minAirportTotal) {
-    minimumApplied = round05(config.minAirportTotal);
+    minimumApplied = roundCents(config.minAirportTotal);
     minimumLabel = "Percepción mínima oficial en carreras desde el aeropuerto";
-    subtotal = round05(config.minAirportTotal);
+    subtotal = roundCents(config.minAirportTotal);
   } else if (subtotal < config.minAppService) {
-    minimumApplied = round05(config.minAppService);
+    minimumApplied = roundCents(config.minAppService);
     minimumLabel = "Importe mínimo de un servicio con precio cerrado";
-    subtotal = round05(config.minAppService);
+    subtotal = roundCents(config.minAppService);
   }
 
   return {

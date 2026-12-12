@@ -1,3 +1,9 @@
+import { assertProductionEnv } from "./validate-env";
+
+// Falla al arrancar (no a mitad de un viaje) si en producción falta configuración
+// crítica: sin SUPABASE_URL la app entraba en modo demo en silencio.
+assertProductionEnv();
+
 export const ENV = {
   appId: process.env.VITE_APP_ID ?? "",
   cookieSecret: process.env.JWT_SECRET ?? "",

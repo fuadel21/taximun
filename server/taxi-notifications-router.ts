@@ -79,9 +79,11 @@ export async function notifyAdmins(input: {
   actionUrl?: string | null;
   metadata?: Record<string, unknown>;
 }) {
+  // La tabla `profiles` (esquema Manus) se eliminó en la Fase 5: los perfiles
+  // reales viven en `taxi_user_profiles` (user_id, no id).
   const { data: admins, error: adminError } = await supabase
-    .from("profiles")
-    .select("id")
+    .from("taxi_user_profiles")
+    .select("user_id")
     .eq("role", "admin");
 
   throwIfSupabaseError(adminError);
@@ -89,7 +91,7 @@ export async function notifyAdmins(input: {
   await Promise.all(
     (admins ?? []).map((admin) =>
       createTaxiNotification({
-        recipientId: admin.id,
+        recipientId: admin.user_id,
         recipientRole: "admin",
         actorId: input.actorId,
         actorRole: input.actorRole,

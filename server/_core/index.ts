@@ -6,6 +6,7 @@ import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
 import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
+import { clientKey, hit, limitForPath } from "./rate-limit";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { registerStripeWebhook } from "../stripe-webhook";
@@ -42,6 +43,20 @@ async function startServer() {
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
   registerStorageProxy(app);
   registerOAuthRoutes(app);
+  // Rate limiting por IP y tipo de operación (MEJORAS-PROPUESTAS.md §4).
+  // En Vercel el límite se aplica dentro del bundle (server/api-trpc-handler.ts);
+  // aquí cubre `pnpm start` (sirve también la SPA en el mismo proceso).
+  app.use("/api/trpc", (req: any, res: any, next: any) => {
+    const limit = limitForPath(req.path.replace(/^\/+|\/+$/g, ""));
+    const verdict = hit(clientKey(req.headers ?? {}, req.path), limit.options);
+    res.setHeader("x-ratelimit-limit", String(limit.options.max));
+    res.setHeader("x-ratelimit-remaining", String(verdict.remaining));
+    if (!verdict.allowed) {
+      res.status(429).json({ error: { message: "Demasiadas peticiones. Inténtalo en unos segundos.", code: "TOO_MANY_REQUESTS" } });
+      return;
+    }
+    next();
+  });
   // tRPC API
   app.use(
     "/api/trpc",

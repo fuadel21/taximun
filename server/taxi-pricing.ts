@@ -1,5 +1,5 @@
 import { TRPCError } from "@trpc/server";
-import { quoteAmbFare } from "./barcelona-tariff";
+import { MAX_STOPS_DETOUR_FACTOR, quoteAmbFare } from "./barcelona-tariff";
 import { supabase } from "./supabase-client";
 
 export type TaxiCategory = "standard" | "comfort" | "van" | "accessible";
@@ -33,6 +33,20 @@ export type TaxiQuoteInput = {
 };
 
 const round = (value: number) => Number(value.toFixed(2));
+
+/** Km estimados por parada intermedia cuando no hay coordenadas. */
+const STOP_EXTRA_KM = 2.2;
+/** Factor carretera aplicado a la distancia recta entre puntos encadenados. */
+const ROAD_FACTOR = 1.28;
+
+const haversineKm = (aLat: number, aLng: number, bLat: number, bLng: number) => {
+  const radians = (deg: number) => (deg * Math.PI) / 180;
+  const earth = 6371;
+  const dLat = radians(bLat - aLat);
+  const dLng = radians(bLng - aLng);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(aLat)) * Math.cos(radians(bLat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * earth * Math.asin(Math.sqrt(a));
+};
 
 function excludeEditedBooking(query: any, bookingId?: string) {
   if (!bookingId) return query;
@@ -104,15 +118,45 @@ export async function calculateTaxiQuote(input: TaxiQuoteInput) {
     requestedAt: input.requestedAt,
   });
 
-  // Las paradas intermedias alargan la ruta; sin ruta real del cliente se
-  // suman como tramo adicional conservador.
+  // Paradas intermedias: alargan la ruta real.
+  //
+  // · El cliente que declara su ruta (OSRM) puede alargarla como máximo un 40 %
+  //   por paradas: antes bastaba con inventarlas para sumar 2,2 km fijos cada
+  //   una (+59 % con dos paradas) sin que nadie las verificara.
+  // · Si las paradas traen coordenadas, el servidor recalcula la distancia real
+  //   por Haversine encadenado (origen → paradas → destino) y la usa tal cual.
+  // · Solo sin ruta del cliente ni coordenadas en las paradas se mantiene la
+  //   estimación conservadora de 2,2 km por parada.
   const stops = input.intermediateStops.length;
-  const hasClientRoute = Boolean(input.routeDistanceKm);
-  const extraKm = fare.isFlatRate || hasClientRoute ? 0 : round(stops * 2.2);
-  const distanceKm = round(fare.distanceKm + extraKm);
+  const stopsWithCoords = input.intermediateStops.filter(
+    (stop) => Number.isFinite(stop.lat) && Number.isFinite(stop.lng),
+  );
+  const allStopsHaveCoords = stops > 0 && stopsWithCoords.length === stops;
+
+  let distanceKm = fare.distanceKm;
+  let hasClientRoute = Boolean(input.routeDistanceKm);
+  if (allStopsHaveCoords && Number.isFinite(input.pickupLat) && Number.isFinite(input.pickupLng) && Number.isFinite(input.dropoffLat) && Number.isFinite(input.dropoffLng)) {
+    const chain = [
+      { lat: input.pickupLat!, lng: input.pickupLng! },
+      ...stopsWithCoords.map((stop) => ({ lat: stop.lat!, lng: stop.lng! })),
+      { lat: input.dropoffLat!, lng: input.dropoffLng! },
+    ];
+    distanceKm = round(chain.slice(1).reduce(
+      (sum, point, index) => sum + haversineKm(chain[index].lat, chain[index].lng, point.lat, point.lng),
+      0,
+    ) * ROAD_FACTOR);
+    hasClientRoute = false; // la distancia ya incluye las paradas reales
+  } else if (hasClientRoute) {
+    const cap = round(fare.distanceKm * MAX_STOPS_DETOUR_FACTOR);
+    distanceKm = Math.min(round(fare.distanceKm + stops * STOP_EXTRA_KM), cap);
+  } else {
+    distanceKm = round(fare.distanceKm + stops * STOP_EXTRA_KM);
+  }
+
+  const extraKm = round(Math.max(0, distanceKm - fare.distanceKm));
   const durationMinutes = fare.isFlatRate ? fare.durationMinutes : fare.durationMinutes + stops * 6;
 
-  // Tramo de distancia adicional por paradas sin ruta real.
+  // Tramo de distancia adicional por paradas.
   let subtotal = fare.subtotal;
   if (!fare.isFlatRate && extraKm > 0) subtotal = round(subtotal + extraKm * fare.perKm);
 
